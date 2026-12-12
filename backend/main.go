@@ -121,7 +121,7 @@ func listProjects(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	projects := []Project{}
 	for rows.Next() {
@@ -174,7 +174,7 @@ func listTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	tasks, err := scanTasks(rows)
 	if err != nil {
@@ -279,7 +279,7 @@ func searchTasks(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	tasks, err := scanTasks(rows)
 	if err != nil {
