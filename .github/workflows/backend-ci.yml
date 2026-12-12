@@ -10,11 +10,15 @@ on:
     paths:
       - 'backend/**'
       - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/reusable-release.yml'
+      - '.github/workflows/reusable-dependency-review.yml'
   pull_request:
     branches: [master, advanced]
     paths:
       - 'backend/**'
       - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/reusable-release.yml'
+      - '.github/workflows/reusable-dependency-review.yml'
   workflow_dispatch:
 
 permissions:
@@ -110,123 +114,25 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # BUILD ONCE: only master builds an image, tagged with its immutable commit
-  # SHA. That exact image is then promoted dev -> staging -> prod (promote.yml)
-  # and never rebuilt. advanced and PRs only lint, build and test.
-  docker:
-    name: Docker build & push
+  # BUILD ONCE + deploy to dev, via the shared reusable workflow. Only master
+  # builds an image (sha-<short>); promote.yml moves it to staging and prod.
+  release:
+    name: Release
     needs: [test]
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    outputs:
-      image: ${{ vars.DOCKERHUB_USERNAME }}/devboard-backend
-      tag: sha-${{ steps.vars.outputs.short_sha }}
-    runs-on: ubuntu-latest        # amd64, matches the EKS nodes
-    timeout-minutes: 20
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # The Dockerfile's Go base image comes from Docker Hardened Images.
-      - name: Log in to Docker Hardened Images
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: dhi.io
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Compute short SHA
-        id: vars
-        run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-
-      # One immutable tag only (sha-<short>): no latest or branch tags.
-      - name: Generate image tags
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ${{ vars.DOCKERHUB_USERNAME }}/devboard-backend
-          tags: |
-            type=sha,prefix=sha-,format=short
-
-      - name: Build and push image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ./backend
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,mode=max,scope=backend
-
-  # Every master build goes straight to dev: write the new tag into
-  # values-dev.yaml and Argo CD syncs it. Staging and prod go through promote.yml.
-  deploy-dev:
-    name: Deploy to dev
-    needs: [docker]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment:
-      name: dev
+    uses: ./.github/workflows/reusable-release.yml
+    with:
+      service: backend
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    # The called workflow can't exceed this; its deploy-dev job needs write.
     permissions:
       contents: write
-    # Shared with frontend-ci.yml and promote.yml so only one job pushes to master at a time.
-    concurrency:
-      group: gitops-master
-      cancel-in-progress: false
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: master
 
-      # yq is preinstalled on GitHub's ubuntu runners.
-      - name: Point dev at the new image
-        env:
-          IMAGE: ${{ needs.docker.outputs.image }}
-          TAG: ${{ needs.docker.outputs.tag }}
-        run: |
-          set -eu
-          yq -i ".backend.image.repository = strenv(IMAGE) | .backend.image.tag = strenv(TAG)" \
-            helm/devboard/values-dev.yaml
-
-      - name: Commit and push
-        env:
-          TAG: ${{ needs.docker.outputs.tag }}
-        run: |
-          set -eu
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet; then echo "dev already at ${TAG}"; exit 0; fi
-          git add helm/devboard/values-dev.yaml
-          git commit -m "deploy(dev): backend ${TAG} [skip ci]"
-          for i in 1 2 3; do
-            git pull --rebase origin master && git push origin HEAD:master && exit 0
-            echo "Push rejected (attempt ${i}); retrying..."; sleep $((i * 5))
-          done
-          exit 1
-
-  # SCA: fail a PR that adds a Go module with a known high/critical vulnerability.
+  # SCA on pull requests, via the shared reusable workflow.
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Review dependency changes
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          fail-on-severity: high
+    uses: ./.github/workflows/reusable-dependency-review.yml
+    with:
+      fail-on-severity: high

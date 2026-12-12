@@ -1,0 +1,33 @@
+# REUSABLE WORKFLOW: fail a pull request that adds a dependency with a known
+# vulnerability at or above `fail-on-severity` (SCA). Covers every ecosystem
+# in the PR (npm, Go modules, pip, ...), so one definition serves all services.
+#
+#   dependency-review:
+#     if: github.event_name == 'pull_request'
+#     uses: ./.github/workflows/reusable-dependency-review.yml
+name: Reusable - dependency review
+
+on:
+  workflow_call:
+    inputs:
+      fail-on-severity:
+        description: Lowest severity that fails the check (low, moderate, high, critical)
+        type: string
+        default: high
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: ${{ inputs.fail-on-severity }}

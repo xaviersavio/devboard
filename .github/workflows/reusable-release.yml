@@ -1,0 +1,167 @@
+# REUSABLE WORKFLOW: build a service's image ONCE, push it, deploy it to dev.
+#
+# Called by frontend-ci.yml and backend-ci.yml (and any future service) like:
+#
+#   release:
+#     needs: [test]
+#     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+#     uses: ./.github/workflows/reusable-release.yml
+#     with:
+#       service: backend
+#     secrets:
+#       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+#     permissions:
+#       contents: write
+#
+# Convention: the service's code and Dockerfile live in ./<service>/, the image
+# is <DOCKERHUB_USERNAME>/devboard-<service>, and its tag lives at
+# .<service>.image in helm/devboard/values-<env>.yaml.
+name: Reusable - release
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Service folder and Helm values key, e.g. frontend or backend
+        type: string
+        required: true
+      build-args:
+        description: Extra Docker build args, one KEY=value per line
+        type: string
+        default: ''
+      version-build-arg:
+        description: If set, also passes <this name>=sha-<short> as a build arg (e.g. VITE_APP_VERSION)
+        type: string
+        default: ''
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: true
+    outputs:
+      image:
+        description: Image repository that was pushed
+        value: ${{ jobs.docker.outputs.image }}
+      tag:
+        description: Immutable tag that was pushed and deployed to dev (sha-<short>)
+        value: ${{ jobs.docker.outputs.tag }}
+
+# Note: a called workflow can only keep or reduce the token permissions the
+# caller granted, never add to them.
+permissions:
+  contents: read
+
+jobs:
+  # BUILD ONCE: one immutable tag (sha-<short>), no latest or branch tags.
+  # promote.yml later moves this exact image to staging and prod.
+  docker:
+    name: Docker build & push
+    runs-on: ubuntu-latest        # amd64, matches the EKS nodes
+    timeout-minutes: 20
+    outputs:
+      image: ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{ inputs.service }}
+      tag: sha-${{ steps.vars.outputs.short_sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # The Dockerfiles' base images come from Docker Hardened Images.
+      - name: Log in to Docker Hardened Images
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: dhi.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Short SHA, plus the final build-args list (caller's args + optional version arg).
+      - name: Prepare tag and build args
+        id: vars
+        env:
+          EXTRA_ARGS: ${{ inputs.build-args }}
+          VERSION_ARG: ${{ inputs.version-build-arg }}
+        run: |
+          set -eu
+          short="${GITHUB_SHA::7}"
+          echo "short_sha=${short}" >> "$GITHUB_OUTPUT"
+          {
+            echo "build_args<<EOF"
+            [ -n "$EXTRA_ARGS" ]  && printf '%s\n' "$EXTRA_ARGS"
+            [ -n "$VERSION_ARG" ] && echo "${VERSION_ARG}=sha-${short}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate image tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ vars.DOCKERHUB_USERNAME }}/devboard-${{ inputs.service }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+
+      - name: Build and push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ inputs.service }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ steps.vars.outputs.build_args }}
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+  # Every master build goes straight to dev: write the new tag into
+  # values-dev.yaml and Argo CD syncs it. Staging and prod go through promote.yml.
+  deploy-dev:
+    name: Deploy to dev
+    needs: [docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: dev
+    permissions:
+      contents: write
+    # Shared by every service's release and promote.yml, so only one job
+    # pushes to master at a time.
+    concurrency:
+      group: gitops-master
+      cancel-in-progress: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+
+      # yq is preinstalled on GitHub's ubuntu runners.
+      - name: Point dev at the new image
+        env:
+          SVC: ${{ inputs.service }}
+          IMAGE: ${{ needs.docker.outputs.image }}
+          TAG: ${{ needs.docker.outputs.tag }}
+        run: |
+          set -eu
+          yq -i ".${SVC}.image.repository = strenv(IMAGE) | .${SVC}.image.tag = strenv(TAG)" \
+            helm/devboard/values-dev.yaml
+
+      - name: Commit and push
+        env:
+          SVC: ${{ inputs.service }}
+          TAG: ${{ needs.docker.outputs.tag }}
+        run: |
+          set -eu
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then echo "dev already at ${TAG}"; exit 0; fi
+          git add helm/devboard/values-dev.yaml
+          git commit -m "deploy(dev): ${SVC} ${TAG} [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin master && git push origin HEAD:master && exit 0
+            echo "Push rejected (attempt ${i}); retrying..."; sleep $((i * 5))
+          done
+          exit 1
