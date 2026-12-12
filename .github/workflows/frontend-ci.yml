@@ -1,5 +1,5 @@
 # Frontend CI for the DevBoard React app (frontend/).
-# Lint and build run in parallel; tests run only once both pass.
+# Lint and build run only after lint passes; tests run only once both pass.
 # Follows github/awesome-copilot's GitHub Actions CI/CD best-practices checklist:
 # least-privilege token, SHA-pinned actions, timeouts, concurrency, caching, SCA.
 name: Frontend CI
