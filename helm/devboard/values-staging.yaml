@@ -1,0 +1,11 @@
+# staging overrides, layered on top of values.yaml by the devboard-staging Argo CD app.
+# frontend.image is written by CI/promotion; do not edit the tag by hand
+# (dev: frontend-ci.yml after every master build; staging/prod: promote.yml).
+frontend:
+  image:
+    repository: trainwithshubham/devboard-frontend
+    tag: sha-ed32fc2
+
+gateway:
+  # Each environment needs its own hostname and DNS record.
+  hostname: ""

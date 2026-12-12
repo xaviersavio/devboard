@@ -1,0 +1,36 @@
+# DevBoard staging environment: values.yaml + values-staging.yaml from master.
+# The image tag in values-staging.yaml is what's deployed; promotion edits it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: devboard-staging
+  namespace: argocd
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/xaviersavio/devboard.git
+    targetRevision: master
+    path: helm/devboard
+    helm:
+      releaseName: devboard-staging
+      valueFiles:
+        - values.yaml
+        - values-staging.yaml
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: devboard-staging
+
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
