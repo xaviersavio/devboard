@@ -1,4 +1,4 @@
-# Keeps SHA-pinned GitHub Actions and frontend npm packages up to date.
+# Keeps SHA-pinned GitHub Actions, frontend npm packages and backend Go modules up to date.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -11,6 +11,12 @@ updates:
 
   - package-ecosystem: npm
     directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: gomod
+    directory: /backend
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

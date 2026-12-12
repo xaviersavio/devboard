@@ -1,9 +1,15 @@
 # prod overrides, layered on top of values.yaml by the devboard-prod Argo CD app.
-# frontend.image is written by CI/promotion; do not edit the tag by hand
-# (dev: frontend-ci.yml after every master build; staging/prod: promote.yml).
+# frontend.image and backend.image are written by CI/promotion; do not edit the
+# tags by hand (dev: frontend-ci.yml / backend-ci.yml after every master build;
+# staging/prod: promote.yml).
 frontend:
   image:
     repository: trainwithshubham/devboard-frontend
+    tag: sha-ed32fc2
+
+backend:
+  image:
+    repository: trainwithshubham/devboard-backend
     tag: sha-ed32fc2
 
 gateway:

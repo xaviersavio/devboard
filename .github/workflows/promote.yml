@@ -2,7 +2,7 @@
 #   dev -> staging -> prod. Nothing is rebuilt; only the tag in git changes,
 #   and Argo CD syncs it. Approvals come from GitHub Environments: add
 #   required reviewers to `staging` and `prod` in Settings -> Environments.
-name: Promote frontend
+name: Promote
 
 on:
   workflow_dispatch:
@@ -12,18 +12,24 @@ on:
         type: choice
         options: [staging, prod]
         required: true
+      service:
+        description: Which service to promote
+        type: choice
+        options: [all, frontend, backend]
+        default: all
+        required: true
 
 permissions:
   contents: read
 
-# Shared with frontend-ci.yml's deploy-dev so only one job writes to master at a time.
+# Shared with the CI workflows' deploy-dev jobs so only one job writes to master at a time.
 concurrency:
   group: gitops-master
   cancel-in-progress: false
 
 jobs:
   promote:
-    name: Promote to ${{ inputs.target }}
+    name: Promote ${{ inputs.service }} to ${{ inputs.target }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Pauses here for the environment's required reviewers before any step runs.
@@ -34,20 +40,12 @@ jobs:
     env:
       TARGET: ${{ inputs.target }}
       SOURCE: ${{ inputs.target == 'prod' && 'staging' || 'dev' }}
+      SERVICES: ${{ inputs.service == 'all' && 'frontend backend' || inputs.service }}
     steps:
       - name: Checkout master
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
-
-      # yq is preinstalled on GitHub's ubuntu runners.
-      - name: Read image from ${{ env.SOURCE }}
-        id: src
-        run: |
-          set -eu
-          f="helm/devboard/values-${SOURCE}.yaml"
-          echo "repository=$(yq '.frontend.image.repository' "$f")" >> "$GITHUB_OUTPUT"
-          echo "tag=$(yq '.frontend.image.tag' "$f")"               >> "$GITHUB_OUTPUT"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -55,46 +53,40 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Never promote a tag that isn't in the registry, and record its digest.
-      - name: Verify image exists
-        env:
-          REF: ${{ steps.src.outputs.repository }}:${{ steps.src.outputs.tag }}
+      # For each service: read the image from SOURCE, refuse to promote a tag
+      # that isn't in the registry, then write the same image into TARGET.
+      # yq is preinstalled on GitHub's ubuntu runners.
+      - name: Copy image tags ${{ env.SOURCE }} -> ${{ env.TARGET }}
         run: |
           set -eu
-          docker buildx imagetools inspect "$REF" --format '{{json .Manifest.Digest}}'
-
-      - name: Point ${{ env.TARGET }} at the same image
-        env:
-          IMAGE: ${{ steps.src.outputs.repository }}
-          TAG: ${{ steps.src.outputs.tag }}
-        run: |
-          set -eu
-          yq -i ".frontend.image.repository = strenv(IMAGE) | .frontend.image.tag = strenv(TAG)" \
-            "helm/devboard/values-${TARGET}.yaml"
+          src="helm/devboard/values-${SOURCE}.yaml"
+          dst="helm/devboard/values-${TARGET}.yaml"
+          echo "### Promote to ${TARGET} (from ${SOURCE})" >> "$GITHUB_STEP_SUMMARY"
+          for svc in $SERVICES; do
+            export IMAGE TAG
+            IMAGE=$(yq ".${svc}.image.repository" "$src")
+            TAG=$(yq ".${svc}.image.tag" "$src")
+            digest=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest.Digest}}')
+            yq -i ".${svc}.image.repository = strenv(IMAGE) | .${svc}.image.tag = strenv(TAG)" "$dst"
+            echo "- **${svc}**: \`${IMAGE}:${TAG}\` (${digest})" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Commit and push
-        env:
-          TAG: ${{ steps.src.outputs.tag }}
         run: |
           set -eu
+          dst="helm/devboard/values-${TARGET}.yaml"
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git diff --quiet; then
-            echo "${TARGET} already runs ${TAG}; nothing to promote."
+            echo "${TARGET} already runs the same images as ${SOURCE}; nothing to promote."
             exit 0
           fi
-          git add "helm/devboard/values-${TARGET}.yaml"
-          git commit -m "promote(${TARGET}): frontend ${TAG} from ${SOURCE} [skip ci]" \
-                     -m "Promoted by @${GITHUB_ACTOR} in run ${GITHUB_RUN_ID}."
+          git add "$dst"
+          git commit -m "promote(${TARGET}): ${SERVICES} from ${SOURCE} [skip ci]" \
+                     -m "Promoted by @${GITHUB_ACTOR} in run ${GITHUB_RUN_ID}." \
+                     -m "$(git diff --cached -U0 "$dst" | grep '^+ ' || true)"
           for i in 1 2 3; do
             git pull --rebase origin master && git push origin HEAD:master && exit 0
             echo "Push rejected (attempt ${i}); retrying..."; sleep $((i * 5))
           done
           exit 1
-
-      - name: Summary
-        run: |
-          {
-            echo "### Promoted frontend to ${TARGET}"
-            echo "Image: \`${{ steps.src.outputs.repository }}:${{ steps.src.outputs.tag }}\` (from ${SOURCE})"
-          } >> "$GITHUB_STEP_SUMMARY"
