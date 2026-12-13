@@ -1,0 +1,51 @@
+# LEARNING EXAMPLE: the caller. It calls reusable-hello.yml twice with
+# different inputs, then reads the values it returned. Safe to delete.
+#
+# Try it: change `name: frontend` below to your own name, push, and watch
+# Actions -> Hello demo. Or run it any time with the "Run workflow" button.
+name: Hello demo
+
+on:
+  push:
+    branches: [advanced]
+    paths:                    # only runs when these two learning files change
+      - '.github/workflows/hello-demo.yml'
+      - '.github/workflows/reusable-hello.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A calling job has `uses:` instead of `steps:`.
+  hello-frontend:
+    uses: ./.github/workflows/reusable-hello.yml   # call the "function"...
+    with:
+      name: frontend                                # ...with these inputs
+
+  # Same reusable workflow, called again with different inputs.
+  hello-backend:
+    uses: ./.github/workflows/reusable-hello.yml
+    with:
+      name: backend
+      excited: true
+
+  # A normal job that reads what the two calls returned (their outputs).
+  summary:
+    name: Show results
+    needs: [hello-frontend, hello-backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Print the returned greetings
+        env:
+          FRONTEND: ${{ needs.hello-frontend.outputs.greeting }}
+          BACKEND: ${{ needs.hello-backend.outputs.greeting }}
+        run: |
+          echo "frontend call returned: $FRONTEND"
+          echo "backend call returned:  $BACKEND"
+          {
+            echo "### Reusable workflow results"
+            echo "- hello-frontend returned: **$FRONTEND**"
+            echo "- hello-backend returned: **$BACKEND**"
+          } >> "$GITHUB_STEP_SUMMARY"

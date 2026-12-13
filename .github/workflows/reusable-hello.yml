@@ -1,0 +1,39 @@
+# LEARNING EXAMPLE: the smallest useful reusable workflow (the "function").
+# It never runs on its own; hello-demo.yml calls it. Safe to delete.
+name: Reusable - hello
+
+on:
+  workflow_call:              # (1) "I can be called by other workflows"
+    inputs:                   # (2) parameters the caller passes in
+      name:
+        type: string
+        required: true
+      excited:
+        type: boolean
+        default: false        #     optional: the caller can leave it out
+    outputs:                  # (4) a value sent back to the caller
+      greeting:
+        value: ${{ jobs.say-hello.outputs.greeting }}
+
+permissions:
+  contents: read
+
+jobs:
+  say-hello:
+    name: Say hello
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      greeting: ${{ steps.greet.outputs.greeting }}
+    steps:
+      # (3) use the inputs like variables: ${{ inputs.name }}
+      - name: Build the greeting
+        id: greet
+        env:
+          NAME: ${{ inputs.name }}
+          EXCITED: ${{ inputs.excited }}
+        run: |
+          msg="Hello ${NAME}"
+          if [ "$EXCITED" = "true" ]; then msg="${msg}!!!"; fi
+          echo "$msg"
+          echo "greeting=${msg}" >> "$GITHUB_OUTPUT"
