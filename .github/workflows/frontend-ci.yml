@@ -10,15 +10,15 @@ on:
     paths:
       - 'frontend/**'
       - '.github/workflows/frontend-ci.yml'
-      - '.github/workflows/reusable-release.yml'
       - '.github/workflows/reusable-dependency-review.yml'
+      - '.github/workflows/reusable-docker-release.yml'
   pull_request:
     branches: [master, advanced]
     paths:
       - 'frontend/**'
       - '.github/workflows/frontend-ci.yml'
-      - '.github/workflows/reusable-release.yml'
       - '.github/workflows/reusable-dependency-review.yml'
+      - '.github/workflows/reusable-docker-release.yml'
   workflow_dispatch:
 
 permissions:
@@ -102,15 +102,19 @@ jobs:
       - name: Run tests
         run: npm test
 
-  # BUILD ONCE + deploy to dev, via the shared reusable workflow. Only master
+  # BUILD ONCE + deploy to dev, via the shared template reusable-docker-release.yml. Only master
   # builds an image (sha-<short>); promote.yml moves it to staging and prod.
   release:
     name: Release
     needs: [test]
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    uses: ./.github/workflows/reusable-release.yml
+    uses: ./.github/workflows/reusable-docker-release.yml
     with:
       service: frontend
+      image-name: devboard-frontend
+      dhi-login: true                       # Dockerfile uses dhi.io base images
+      gitops-values-file: helm/devboard/values-dev.yaml
+      gitops-branch: master
       # Baked into the JS bundle at build time; VITE_APP_VERSION gets sha-<short>.
       build-args: |
         VITE_OTEL_ENABLED=true
@@ -121,7 +125,7 @@ jobs:
     permissions:
       contents: write
 
-  # SCA on pull requests, via the shared reusable workflow.
+  # SCA on pull requests, via the shared template reusable-dependency-review.yml.
   dependency-review:
     name: Dependency review
     if: github.event_name == 'pull_request'

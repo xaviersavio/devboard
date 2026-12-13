@@ -1,6 +1,10 @@
-# REUSABLE WORKFLOW: fail a pull request that adds a dependency with a known
+# REUSABLE WORKFLOW (shared template): fail a pull request that adds a dependency with a known
 # vulnerability at or above `fail-on-severity` (SCA). Covers every ecosystem
 # in the PR (npm, Go modules, pip, ...), so one definition serves all services.
+#
+# From devboard itself call it with ./.github/workflows/<file>.yml (always the
+# same commit). Other repos can reuse it too, pinned to a tag or SHA:
+#   uses: xaviersavio/devboard/.github/workflows/<file>.yml@<tag-or-sha>
 #
 #   dependency-review:
 #     if: github.event_name == 'pull_request'
